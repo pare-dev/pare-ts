@@ -1,0 +1,27 @@
+{
+  "name": "pare-ts",
+  "version": "0.0.1",
+  "description": "Deterministic, zero-config structural hygiene for TypeScript.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "pare-ts": "bin/cli.js"
+  },
+  "files": [
+    "bin/",
+    "LICENSE",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pare-dev/pare-ts.git"
+  },
+  "homepage": "https://github.com/pare-dev/pare-spec",
+  "keywords": [
+    "linter",
+    "static-analysis",
+    "ast",
+    "hygiene",
+    "typescript"
+  ]
+}
