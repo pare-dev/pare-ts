@@ -71,6 +71,7 @@ jobs:
   publish-npm:
     runs-on: ubuntu-latest
     needs: release
+    environment: npm
     permissions:
       id-token: write
     steps:
