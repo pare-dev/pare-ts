@@ -396,10 +396,11 @@ test("wave 1: 100% branches for cli, directives, report, and dag", () => {
     fs.writeFileSync(path.join(dir, "m.mts"), "export const m = 1;\n", "utf8");
     fs.writeFileSync(path.join(dir, "c.cts"), "export const c = 1;\n", "utf8");
     assert.equal(discoverSourceFiles(dir).includes("sub/skip.ts"), false);
-    const aliasCfg = { baseUrl: null, paths: { "@x/*": ["missing/*"], exactMiss: ["nope.ts"] }, configDir: dir };
+    const aliasCfg = { baseUrl: null, paths: { "@x/*": ["missing/*"], "@fixed/*": ["leaf.ts"], exactMiss: ["nope.ts"] }, configDir: dir };
     assert.equal(resolveModuleSpecifier("./m.mjs", "leaf.ts", dir, aliasCfg), "m.mts");
     assert.equal(resolveModuleSpecifier("./c.cjs", "leaf.ts", dir, aliasCfg), "c.cts");
     assert.equal(resolveModuleSpecifier("@x/foo", "leaf.ts", dir, aliasCfg), null);
+    assert.equal(resolveModuleSpecifier("@fixed/anything", "leaf.ts", dir, aliasCfg), "leaf.ts");
     assert.equal(resolveModuleSpecifier("exactMiss", "leaf.ts", dir, aliasCfg), null);
     assert.deepEqual(discoverSourceFiles(dir, ["node_modules"]), []);
 

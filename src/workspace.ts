@@ -177,6 +177,11 @@ function tryResolveFile(candidateBase: string, rootDir: string): string | null {
   return null;
 }
 
+function substituteWildcard(rep: string, matched: string): string {
+  const idx = rep.indexOf("*");
+  return idx === -1 ? rep : rep.slice(0, idx) + matched + rep.slice(idx + 1);
+}
+
 export function resolveModuleSpecifier(
   specifier: string,
   fromRelPosix: string,
@@ -202,7 +207,7 @@ export function resolveModuleSpecifier(
       if (specifier.startsWith(prefix) && specifier.endsWith(suffix)) {
         const matched = specifier.slice(prefix.length, specifier.length - suffix.length);
         for (const rep of replacements) {
-          const substituted = rep.replace("*", matched);
+          const substituted = substituteWildcard(rep, matched);
           const resolved = tryResolveFile(path.resolve(baseDir, substituted), absRoot);
           if (resolved) return resolved;
         }
