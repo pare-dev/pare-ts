@@ -28,7 +28,7 @@ export interface TsPathConfig {
 
 export function loadTsPathConfig(rootDir: string): TsPathConfig {
   const absRoot = path.resolve(rootDir);
-  const tsconfigPath = path.join(absRoot, "tsconfig.json");
+  const tsconfigPath = normalizePosixPath(path.join(absRoot, "tsconfig.json"));
   if (!fs.existsSync(tsconfigPath)) {
     return { baseUrl: null, paths: {}, configDir: absRoot };
   }
@@ -41,7 +41,7 @@ export function loadTsPathConfig(rootDir: string): TsPathConfig {
   const parsed = ts.parseJsonConfigFileContent(
     readRes.config,
     ts.sys,
-    absRoot,
+    normalizePosixPath(absRoot),
     undefined,
     tsconfigPath
   );
