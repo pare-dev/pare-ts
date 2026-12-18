@@ -47,6 +47,8 @@ export interface HygieneRulesConfig {
   "tracker-test-name": RuleLevel;
   "ad-hoc-bypass": RuleLevel;
   "generated-code": RuleLevel;
+  "max-complexity": RuleLevel;
+  max_complexity: number;
   forbidden_name_patterns: string[];
   extra_assert_calls: string[];
 }
@@ -132,6 +134,8 @@ export function defaultConfig(): PareConfig {
         "tracker-test-name": "warn",
         "ad-hoc-bypass": "warn",
         "generated-code": "warn",
+        "max-complexity": "warn",
+        max_complexity: 15,
         forbidden_name_patterns: ["^test_(?:c\\d+_|cluster_|phase_)"],
         extra_assert_calls: [],
       },
@@ -506,6 +510,8 @@ const HYGIENE_KEYS = new Set([
   "tracker-test-name",
   "ad-hoc-bypass",
   "generated-code",
+  "max-complexity",
+  "max_complexity",
   "forbidden_name_patterns",
   "extra_assert_calls",
 ]);
@@ -634,6 +640,8 @@ function applyRulesSection(cfg: PareConfig, rules: Record<string, unknown>): voi
     if (h["tracker-test-name"] !== undefined) cfg.rules.hygiene["tracker-test-name"] = assertRuleLevel(h["tracker-test-name"], "rules.hygiene.tracker-test-name");
     if (h["ad-hoc-bypass"] !== undefined) cfg.rules.hygiene["ad-hoc-bypass"] = assertRuleLevel(h["ad-hoc-bypass"], "rules.hygiene.ad-hoc-bypass");
     if (h["generated-code"] !== undefined) cfg.rules.hygiene["generated-code"] = assertRuleLevel(h["generated-code"], "rules.hygiene.generated-code");
+    if (h["max-complexity"] !== undefined) cfg.rules.hygiene["max-complexity"] = assertRuleLevel(h["max-complexity"], "rules.hygiene.max-complexity");
+    if (h.max_complexity !== undefined) cfg.rules.hygiene.max_complexity = assertNumber(h.max_complexity, "rules.hygiene.max_complexity");
     if (h.forbidden_name_patterns !== undefined) cfg.rules.hygiene.forbidden_name_patterns = assertStringArray(h.forbidden_name_patterns, "rules.hygiene.forbidden_name_patterns");
     if (h.extra_assert_calls !== undefined) cfg.rules.hygiene.extra_assert_calls = assertStringArray(h.extra_assert_calls, "rules.hygiene.extra_assert_calls");
   }

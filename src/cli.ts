@@ -1,8 +1,8 @@
 import path from "node:path";
 import { ConfigError, loadConfig, type CliConfigOverrides, type PresetMode } from "./config.js";
+import { runAffected, runCheck, runMap } from "./engine.js";
 import { VERSION } from "./index.js";
 import {
-  buildReport,
   exitCodeForReport,
   filterReport,
   formatReport,
@@ -208,7 +208,7 @@ export function main(argv: string[], io: CliIo = DEFAULT_IO): number {
         ...(parsed.branchFloor !== undefined ? { branchFloor: parsed.branchFloor } : {}),
       };
       const cfg = loadConfig(cwd, overrides);
-      const rawReport = buildReport([]);
+      const rawReport = runCheck(cwd, cfg, parsed.paths);
       const baseline = parsed.noBaseline ? null : loadBaseline(path.resolve(cwd, cfg.project.baseline));
       const report = filterReport(rawReport, {
         select: parsed.select,
@@ -229,12 +229,16 @@ export function main(argv: string[], io: CliIo = DEFAULT_IO): number {
     }
 
     if (cmd === "map") {
-      io.stdout(JSON.stringify({ tool: "pare-ts", modules: [] }, null, 2) + "\n");
+      const cfg = loadConfig(cwd);
+      const modules = runMap(cwd, cfg, rest);
+      io.stdout(JSON.stringify({ tool: "pare-ts", modules }, null, 2) + "\n");
       return 0;
     }
 
     if (cmd === "affected") {
-      io.stdout(JSON.stringify({ tool: "pare-ts", affected_tests: [] }, null, 2) + "\n");
+      const cfg = loadConfig(cwd);
+      const affectedTests = runAffected(cwd, cfg, rest);
+      io.stdout(JSON.stringify({ tool: "pare-ts", affected_tests: affectedTests }, null, 2) + "\n");
       return 0;
     }
 
