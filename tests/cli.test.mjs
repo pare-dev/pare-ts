@@ -25,7 +25,7 @@ test("CLI returns exit 0 for --version, check, map, affected, and skill install 
   try {
     const ver = runCli(["--version"], dir);
     assert.equal(ver.code, 0);
-    assert.equal(ver.stdout.trim(), "pare-ts 0.0.1");
+    assert.equal(ver.stdout.trim(), "pare-ts 0.1.0");
 
     const checkJson = runCli(["check", "--format", "json"], dir);
     assert.equal(checkJson.code, 0);
