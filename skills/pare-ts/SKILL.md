@@ -1,3 +1,8 @@
+---
+name: pare-ts
+description: Use pare-ts to navigate module topology, detect duplicate helpers, and enforce structural, coverage, and hygiene invariants in TypeScript repositories.
+---
+
 <!-- BEGIN MANAGED: SKILL.base.md -->
 # `pare` Structural Hygiene Skill
 

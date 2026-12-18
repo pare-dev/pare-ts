@@ -9,9 +9,23 @@
   },
   "files": [
     "bin/",
+    "dist/",
     "LICENSE",
     "README.md"
   ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "dogfood": "node -e \"console.log('dogfood: placeholder until Batch B/C land')\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/pare-dev/pare-ts.git"
