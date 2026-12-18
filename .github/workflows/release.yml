@@ -30,9 +30,10 @@ jobs:
           fi
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
+          cache: npm
 
       - name: Verify tag matches package.json version
         run: |
@@ -42,6 +43,11 @@ jobs:
             const ver = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
             if (tag !== ver) throw new Error(`Tag ${tag} != package.json version ${ver}`);
           '
+
+      - name: Install dependencies and build
+        run: |
+          npm ci
+          npm run build
 
       - name: Run tests and pack tarball
         run: |
@@ -72,10 +78,16 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
+          cache: npm
           registry-url: "https://registry.npmjs.org"
+
+      - name: Install dependencies and build
+        run: |
+          npm ci
+          npm run build
 
       - name: Publish to npm with provenance
         run: npm publish --provenance --access public
