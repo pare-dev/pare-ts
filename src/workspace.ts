@@ -113,22 +113,23 @@ export function discoverSourceFiles(
       ? targetPaths.map((p) => path.resolve(absRoot, p))
       : [absRoot];
 
+  const isExcludedDir = (absPath: string, rel: string, base: string): boolean => {
+    if (absPath !== absRoot && JUNK_DIRS.has(base)) return true;
+    if (rel.length > 0 && isGitignored(rel, base, gitignore)) return true;
+    return rel.length > 0 && excludeGlobs.some((g) => matchGlob(g, rel) || matchGlob(g, `${rel}/`));
+  };
+
   const walk = (absPath: string): void => {
     if (!fs.existsSync(absPath)) return;
     const stat = fs.statSync(absPath);
     const rel = normalizePosixPath(path.relative(absRoot, absPath));
+    const base = path.basename(absPath);
 
     if (stat.isDirectory()) {
-      const base = path.basename(absPath);
-      if (absPath !== absRoot && JUNK_DIRS.has(base)) return;
-      if (rel.length > 0 && isGitignored(rel, base, gitignore)) return;
-      if (rel.length > 0 && excludeGlobs.some((g) => matchGlob(g, rel) || matchGlob(g, `${rel}/`))) {
-        return;
-      }
-
-      const entries = fs.readdirSync(absPath, { withFileTypes: true }).sort((a, b) =>
-        a.name < b.name ? -1 : a.name > b.name ? 1 : 0
-      );
+      if (isExcludedDir(absPath, rel, base)) return;
+      const entries = fs
+        .readdirSync(absPath, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
         if (entry.isDirectory() && JUNK_DIRS.has(entry.name)) continue;
         walk(path.join(absPath, entry.name));
@@ -136,12 +137,8 @@ export function discoverSourceFiles(
       return;
     }
 
-    if (!stat.isFile()) return;
-    const ext = path.extname(absPath).toLowerCase();
-    if (!TS_EXTENSIONS.includes(ext)) return;
-    const base = path.basename(absPath);
-    if (isGitignored(rel, base, gitignore)) return;
-    if (excludeGlobs.some((g) => matchGlob(g, rel))) return;
+    if (!TS_EXTENSIONS.includes(path.extname(absPath).toLowerCase())) return;
+    if (isGitignored(rel, base, gitignore) || excludeGlobs.some((g) => matchGlob(g, rel))) return;
     found.add(rel);
   };
 

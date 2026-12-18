@@ -189,59 +189,50 @@ function stripTomlComment(line: string): string {
   return line;
 }
 
+interface ScanState {
+  inDouble: boolean;
+  inSingle: boolean;
+  escaped: boolean;
+  bracketDepth: number;
+  braceDepth: number;
+}
+
+function advanceScanState(ch: string, s: ScanState): boolean {
+  if (s.escaped) { s.escaped = false; return true; }
+  if (s.inDouble) {
+    if (ch === "\\") s.escaped = true;
+    else if (ch === "\"") s.inDouble = false;
+    return true;
+  }
+  if (s.inSingle) {
+    if (ch === "'") s.inSingle = false;
+    return true;
+  }
+  if (ch === "\"") { s.inDouble = true; return true; }
+  if (ch === "'") { s.inSingle = true; return true; }
+  if (ch === "[") s.bracketDepth += 1;
+  else if (ch === "]") s.bracketDepth -= 1;
+  else if (ch === "{") s.braceDepth += 1;
+  else if (ch === "}") s.braceDepth -= 1;
+  return false;
+}
+
 function splitTopLevel(input: string, delimiter: string): string[] {
   const parts: string[] = [];
   let current = "";
-  let inDouble = false;
-  let inSingle = false;
-  let escaped = false;
-  let bracketDepth = 0;
-  let braceDepth = 0;
+  const s: ScanState = { inDouble: false, inSingle: false, escaped: false, bracketDepth: 0, braceDepth: 0 };
 
   for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    if (escaped) {
-      current += ch;
-      escaped = false;
-      continue;
-    }
-    if (inDouble) {
-      current += ch;
-      if (ch === "\\") escaped = true;
-      else if (ch === "\"") inDouble = false;
-      continue;
-    }
-    if (inSingle) {
-      current += ch;
-      if (ch === "'") inSingle = false;
-      continue;
-    }
-    if (ch === "\"") {
-      inDouble = true;
-      current += ch;
-    } else if (ch === "'") {
-      inSingle = true;
-      current += ch;
-    } else if (ch === "[") {
-      bracketDepth += 1;
-      current += ch;
-    } else if (ch === "]") {
-      bracketDepth -= 1;
-      current += ch;
-    } else if (ch === "{") {
-      braceDepth += 1;
-      current += ch;
-    } else if (ch === "}") {
-      braceDepth -= 1;
-      current += ch;
-    } else if (ch === delimiter && bracketDepth === 0 && braceDepth === 0) {
+    const ch = input[i]!;
+    const inStr = advanceScanState(ch, s);
+    if (!inStr && ch === delimiter && s.bracketDepth === 0 && s.braceDepth === 0) {
       parts.push(current);
       current = "";
     } else {
       current += ch;
     }
   }
-  if (inDouble || inSingle || bracketDepth !== 0 || braceDepth !== 0) {
+  if (s.inDouble || s.inSingle || s.bracketDepth !== 0 || s.braceDepth !== 0) {
     throw new ConfigError(`Unterminated TOML structure: ${input.trim()}`);
   }
   parts.push(current);
@@ -274,7 +265,7 @@ function parseBasicString(raw: string): string {
       else if (next === "n") out += "\n";
       else if (next === "r") out += "\r";
       else if (next === "t") out += "\t";
-      else throw new ConfigError(`Unsupported escape sequence \\${next ?? ""} in TOML string`);
+      else throw new ConfigError(`Unsupported escape sequence \\${next!} in TOML string`);
     } else {
       out += ch;
     }
@@ -282,51 +273,56 @@ function parseBasicString(raw: string): string {
   return out;
 }
 
+function parseInlineArray(inner: string): unknown[] {
+  if (inner.length === 0) return [];
+  const result: unknown[] = [];
+  for (const part of splitTopLevel(inner, ",")) {
+    if (part.trim().length > 0) result.push(parseTomlValue(part));
+  }
+  return result;
+}
+
+function parseInlineTable(inner: string): Record<string, unknown> {
+  const obj: Record<string, unknown> = {};
+  if (inner.length === 0) return obj;
+  for (const part of splitTopLevel(inner, ",")) {
+    const entry = part.trim();
+    if (entry.length === 0) continue;
+    const eqParts = splitTopLevel(entry, "=");
+    if (eqParts.length !== 2) throw new ConfigError(`Invalid inline table entry: ${entry}`);
+    obj[parseTomlKey(eqParts[0]!)] = parseTomlValue(eqParts[1]!);
+  }
+  return obj;
+}
+
 function parseTomlValue(raw: string): unknown {
   const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    throw new ConfigError("Empty TOML value");
-  }
-  if (trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2) {
-    return parseBasicString(trimmed);
-  }
-  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
-    return trimmed.slice(1, -1);
-  }
+  if (trimmed.length === 0) throw new ConfigError("Empty TOML value");
+  if (trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2) return parseBasicString(trimmed);
+  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) return trimmed.slice(1, -1);
   if (trimmed === "true") return true;
   if (trimmed === "false") return false;
-  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
-    return Number(trimmed);
-  }
-  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-    const inner = trimmed.slice(1, -1).trim();
-    if (inner.length === 0) return [];
-    const parts = splitTopLevel(inner, ",");
-    const result: unknown[] = [];
-    for (const part of parts) {
-      if (part.trim().length === 0) continue;
-      result.push(parseTomlValue(part));
-    }
-    return result;
-  }
-  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-    const inner = trimmed.slice(1, -1).trim();
-    const obj: Record<string, unknown> = {};
-    if (inner.length === 0) return obj;
-    const parts = splitTopLevel(inner, ",");
-    for (const part of parts) {
-      const entry = part.trim();
-      if (entry.length === 0) continue;
-      const eqParts = splitTopLevel(entry, "=");
-      if (eqParts.length !== 2) {
-        throw new ConfigError(`Invalid inline table entry: ${entry}`);
-      }
-      const k = parseTomlKey(eqParts[0] ?? "");
-      obj[k] = parseTomlValue(eqParts[1] ?? "");
-    }
-    return obj;
-  }
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) return parseInlineArray(trimmed.slice(1, -1).trim());
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) return parseInlineTable(trimmed.slice(1, -1).trim());
   throw new ConfigError(`Invalid TOML value: ${trimmed}`);
+}
+
+function resolveTableHeader(root: Record<string, unknown>, header: string): Record<string, unknown> {
+  let target = root;
+  for (const seg of splitTopLevel(header, ".").map(parseTomlKey)) {
+    const existing = target[seg];
+    if (existing === undefined) {
+      const next: Record<string, unknown> = {};
+      target[seg] = next;
+      target = next;
+    } else if (typeof existing === "object" && existing !== null && !Array.isArray(existing)) {
+      target = existing as Record<string, unknown>;
+    } else {
+      throw new ConfigError(`Cannot redefine non-table key as table: ${header}`);
+    }
+  }
+  return target;
 }
 
 export function parseToml(text: string): Record<string, unknown> {
@@ -336,48 +332,24 @@ export function parseToml(text: string): Record<string, unknown> {
 
   let i = 0;
   while (i < rawLines.length) {
-    const line = stripTomlComment(rawLines[i] ?? "").trim();
+    const line = stripTomlComment(rawLines[i]!).trim();
     i += 1;
     if (line.length === 0) continue;
 
     if (line.startsWith("[") && line.endsWith("]")) {
-      const header = line.slice(1, -1).trim();
-      const segments = splitTopLevel(header, ".").map(parseTomlKey);
-      let target = root;
-      for (const seg of segments) {
-        const existing = target[seg];
-        if (existing === undefined) {
-          const next: Record<string, unknown> = {};
-          target[seg] = next;
-          target = next;
-        } else if (typeof existing === "object" && existing !== null && !Array.isArray(existing)) {
-          target = existing as Record<string, unknown>;
-        } else {
-          throw new ConfigError(`Cannot redefine non-table key as table: ${header}`);
-        }
-      }
-      current = target;
+      current = resolveTableHeader(root, line.slice(1, -1).trim());
       continue;
     }
 
-    let combined = line;
-    const eqIndex = findTopLevelEquals(combined);
-    if (eqIndex === -1) {
-      throw new ConfigError(`Expected key = value in TOML: ${line}`);
-    }
-    const keyPart = combined.slice(0, eqIndex);
-    let valPart = combined.slice(eqIndex + 1).trim();
-
+    const eqIndex = findTopLevelEquals(line);
+    if (eqIndex === -1) throw new ConfigError(`Expected key = value in TOML: ${line}`);
+    let valPart = line.slice(eqIndex + 1).trim();
     while (hasUnclosedBrackets(valPart) && i < rawLines.length) {
-      const nextLine = stripTomlComment(rawLines[i] ?? "").trim();
+      const nextLine = stripTomlComment(rawLines[i]!).trim();
       i += 1;
-      if (nextLine.length > 0) {
-        valPart += " " + nextLine;
-      }
+      if (nextLine.length > 0) valPart += " " + nextLine;
     }
-
-    const key = parseTomlKey(keyPart);
-    current[key] = parseTomlValue(valPart);
+    current[parseTomlKey(line.slice(0, eqIndex))] = parseTomlValue(valPart);
   }
 
   return root;
@@ -526,6 +498,38 @@ const COVERAGE_KEYS = new Set([
   "env",
 ]);
 
+function applyProjectSection(cfg: PareConfig, p: Record<string, unknown>): void {
+  assertAllowedKeys(p, PROJECT_KEYS, "[project]");
+  if (p.include !== undefined) cfg.project.include = assertStringArray(p.include, "project.include");
+  if (p.exclude !== undefined) cfg.project.exclude = assertStringArray(p.exclude, "project.exclude");
+  if (p.preset !== undefined) {
+    if (p.preset !== "default" && p.preset !== "strict") {
+      throw new ConfigError('project.preset must be "default" or "strict"');
+    }
+    cfg.project.preset = p.preset;
+  }
+  if (p.baseline !== undefined) {
+    if (typeof p.baseline !== "string") throw new ConfigError("project.baseline must be a string");
+    cfg.project.baseline = p.baseline;
+  }
+}
+
+function applyGovernanceSection(cfg: PareConfig, g: Record<string, unknown>): void {
+  assertAllowedKeys(g, GOV_KEYS, "[governance]");
+  if (g.inline_config !== undefined) {
+    if (g.inline_config !== "allow" && g.inline_config !== "warn" && g.inline_config !== "forbid") {
+      throw new ConfigError('governance.inline_config must be "allow", "warn", or "forbid"');
+    }
+    cfg.governance.inline_config = g.inline_config;
+  }
+  if (g.forbid_inline_suppressions !== undefined) {
+    cfg.governance.forbid_inline_suppressions = assertBool(g.forbid_inline_suppressions, "governance.forbid_inline_suppressions");
+  }
+  if (g.require_suppression_reason !== undefined) {
+    cfg.governance.require_suppression_reason = assertBool(g.require_suppression_reason, "governance.require_suppression_reason");
+  }
+}
+
 export function applyRawConfig(
   base: PareConfig,
   raw: Record<string, unknown>,
@@ -534,53 +538,12 @@ export function applyRawConfig(
   const cfg: PareConfig = structuredClone(base);
   assertAllowedKeys(raw, TOP_KEYS, "root");
 
-  if (raw.version !== undefined) {
-    cfg.version = assertNumber(raw.version, "version");
-  }
-
-  if (raw.project !== undefined) {
-    const p = assertRecord(raw.project, "[project]");
-    assertAllowedKeys(p, PROJECT_KEYS, "[project]");
-    if (p.include !== undefined) cfg.project.include = assertStringArray(p.include, "project.include");
-    if (p.exclude !== undefined) cfg.project.exclude = assertStringArray(p.exclude, "project.exclude");
-    if (p.preset !== undefined) {
-      if (p.preset !== "default" && p.preset !== "strict") {
-        throw new ConfigError('project.preset must be "default" or "strict"');
-      }
-      cfg.project.preset = p.preset;
-    }
-    if (p.baseline !== undefined) {
-      if (typeof p.baseline !== "string") throw new ConfigError("project.baseline must be a string");
-      cfg.project.baseline = p.baseline;
-    }
-  }
-
+  if (raw.version !== undefined) cfg.version = assertNumber(raw.version, "version");
+  if (raw.project !== undefined) applyProjectSection(cfg, assertRecord(raw.project, "[project]"));
   if (raw.governance !== undefined && options.allowGovernance) {
-    const g = assertRecord(raw.governance, "[governance]");
-    assertAllowedKeys(g, GOV_KEYS, "[governance]");
-    if (g.inline_config !== undefined) {
-      if (g.inline_config !== "allow" && g.inline_config !== "warn" && g.inline_config !== "forbid") {
-        throw new ConfigError('governance.inline_config must be "allow", "warn", or "forbid"');
-      }
-      cfg.governance.inline_config = g.inline_config;
-    }
-    if (g.forbid_inline_suppressions !== undefined) {
-      cfg.governance.forbid_inline_suppressions = assertBool(
-        g.forbid_inline_suppressions,
-        "governance.forbid_inline_suppressions"
-      );
-    }
-    if (g.require_suppression_reason !== undefined) {
-      cfg.governance.require_suppression_reason = assertBool(
-        g.require_suppression_reason,
-        "governance.require_suppression_reason"
-      );
-    }
+    applyGovernanceSection(cfg, assertRecord(raw.governance, "[governance]"));
   }
-
-  if (raw.rules !== undefined) {
-    applyRulesSection(cfg, assertRecord(raw.rules, "[rules]"));
-  }
+  if (raw.rules !== undefined) applyRulesSection(cfg, assertRecord(raw.rules, "[rules]"));
 
   if (raw.languages !== undefined) {
     const langs = assertRecord(raw.languages, "[languages]");
@@ -596,81 +559,77 @@ export function applyRawConfig(
   return cfg;
 }
 
+function applyDagRules(cfg: DagRulesConfig, d: Record<string, unknown>): void {
+  assertAllowedKeys(d, DAG_KEYS, "[rules.dag]");
+  if (d["import-cycle"] !== undefined) cfg["import-cycle"] = assertRuleLevel(d["import-cycle"], "rules.dag.import-cycle");
+  if (d["layer-violation"] !== undefined) cfg["layer-violation"] = assertRuleLevel(d["layer-violation"], "rules.dag.layer-violation");
+  if (d["import-budget"] !== undefined) cfg["import-budget"] = assertRuleLevel(d["import-budget"], "rules.dag.import-budget");
+  if (d.max_transitive_imports !== undefined) cfg.max_transitive_imports = assertNumber(d.max_transitive_imports, "rules.dag.max_transitive_imports");
+}
+
+function applyDedupRules(cfg: DedupRulesConfig, d: Record<string, unknown>): void {
+  assertAllowedKeys(d, DEDUP_KEYS, "[rules.dedup]");
+  if (d["exact-ast-clone"] !== undefined) cfg["exact-ast-clone"] = assertRuleLevel(d["exact-ast-clone"], "rules.dedup.exact-ast-clone");
+  if (d["near-ast-clone"] !== undefined) cfg["near-ast-clone"] = assertRuleLevel(d["near-ast-clone"], "rules.dedup.near-ast-clone");
+  if (d["similar-signature"] !== undefined) cfg["similar-signature"] = assertRuleLevel(d["similar-signature"], "rules.dedup.similar-signature");
+  if (d["duplicate-symbol"] !== undefined) cfg["duplicate-symbol"] = assertRuleLevel(d["duplicate-symbol"], "rules.dedup.duplicate-symbol");
+  if (d.min_statements !== undefined) cfg.min_statements = assertNumber(d.min_statements, "rules.dedup.min_statements");
+  if (d.jaccard_threshold !== undefined) cfg.jaccard_threshold = assertNumber(d.jaccard_threshold, "rules.dedup.jaccard_threshold");
+  if (d.name_similarity_threshold !== undefined) cfg.name_similarity_threshold = assertNumber(d.name_similarity_threshold, "rules.dedup.name_similarity_threshold");
+  if (d.param_jaccard_threshold !== undefined) cfg.param_jaccard_threshold = assertNumber(d.param_jaccard_threshold, "rules.dedup.param_jaccard_threshold");
+  if (d.method_mode !== undefined) {
+    if (d.method_mode !== "scan" && d.method_mode !== "ignore-overrides" && d.method_mode !== "off") {
+      throw new ConfigError('rules.dedup.method_mode must be "scan", "ignore-overrides", or "off"');
+    }
+    cfg.method_mode = d.method_mode;
+  }
+  if (d.burst_threshold !== undefined) cfg.burst_threshold = assertNumber(d.burst_threshold, "rules.dedup.burst_threshold");
+  if (d.ignore_symbols !== undefined) cfg.ignore_symbols = assertStringArray(d.ignore_symbols, "rules.dedup.ignore_symbols");
+}
+
+function applyHygieneRules(cfg: HygieneRulesConfig, h: Record<string, unknown>): void {
+  assertAllowedKeys(h, HYGIENE_KEYS, "[rules.hygiene]");
+  if (h["assertionless-test"] !== undefined) cfg["assertionless-test"] = assertRuleLevel(h["assertionless-test"], "rules.hygiene.assertionless-test");
+  if (h["tautological-check"] !== undefined) cfg["tautological-check"] = assertRuleLevel(h["tautological-check"], "rules.hygiene.tautological-check");
+  if (h["untargeted-test"] !== undefined) cfg["untargeted-test"] = assertRuleLevel(h["untargeted-test"], "rules.hygiene.untargeted-test");
+  if (h["tracker-test-name"] !== undefined) cfg["tracker-test-name"] = assertRuleLevel(h["tracker-test-name"], "rules.hygiene.tracker-test-name");
+  if (h["ad-hoc-bypass"] !== undefined) cfg["ad-hoc-bypass"] = assertRuleLevel(h["ad-hoc-bypass"], "rules.hygiene.ad-hoc-bypass");
+  if (h["generated-code"] !== undefined) cfg["generated-code"] = assertRuleLevel(h["generated-code"], "rules.hygiene.generated-code");
+  if (h["max-complexity"] !== undefined) cfg["max-complexity"] = assertRuleLevel(h["max-complexity"], "rules.hygiene.max-complexity");
+  if (h.max_complexity !== undefined) cfg.max_complexity = assertNumber(h.max_complexity, "rules.hygiene.max_complexity");
+  if (h.forbidden_name_patterns !== undefined) cfg.forbidden_name_patterns = assertStringArray(h.forbidden_name_patterns, "rules.hygiene.forbidden_name_patterns");
+  if (h.extra_assert_calls !== undefined) cfg.extra_assert_calls = assertStringArray(h.extra_assert_calls, "rules.hygiene.extra_assert_calls");
+}
+
+function applyCoverageRules(cfg: CoverageRulesConfig, c: Record<string, unknown>): void {
+  assertAllowedKeys(c, COVERAGE_KEYS, "[rules.coverage]");
+  if (c["project-floor"] !== undefined) cfg["project-floor"] = assertRuleLevel(c["project-floor"], "rules.coverage.project-floor");
+  if (c["file-floor"] !== undefined) cfg["file-floor"] = assertRuleLevel(c["file-floor"], "rules.coverage.file-floor");
+  if (c.project_min !== undefined) cfg.project_min = assertFloor(c.project_min, "rules.coverage.project_min");
+  if (c.line_floor !== undefined) cfg.line_floor = assertFloor(c.line_floor, "rules.coverage.line_floor");
+  if (c.branch_floor !== undefined) cfg.branch_floor = assertFloor(c.branch_floor, "rules.coverage.branch_floor");
+  if (c.file_min !== undefined) cfg.file_min = assertFloor(c.file_min, "rules.coverage.file_min");
+  if (c.groups !== undefined) {
+    for (const [pattern, floor] of Object.entries(assertRecord(c.groups, "[rules.coverage.groups]"))) {
+      cfg.groups[pattern] = assertFloor(floor, `rules.coverage.groups.${pattern}`);
+    }
+  }
+  if (c.env !== undefined) {
+    for (const [k, v] of Object.entries(assertRecord(c.env, "[rules.coverage.env]"))) {
+      if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") {
+        throw new ConfigError(`rules.coverage.env.${k} must be a string, number, or boolean`);
+      }
+      cfg.env[k] = v;
+    }
+  }
+}
+
 function applyRulesSection(cfg: PareConfig, rules: Record<string, unknown>): void {
   assertAllowedKeys(rules, RULES_KEYS, "[rules]");
-
-  if (rules.dag !== undefined) {
-    const d = assertRecord(rules.dag, "[rules.dag]");
-    assertAllowedKeys(d, DAG_KEYS, "[rules.dag]");
-    if (d["import-cycle"] !== undefined) cfg.rules.dag["import-cycle"] = assertRuleLevel(d["import-cycle"], "rules.dag.import-cycle");
-    if (d["layer-violation"] !== undefined) cfg.rules.dag["layer-violation"] = assertRuleLevel(d["layer-violation"], "rules.dag.layer-violation");
-    if (d["import-budget"] !== undefined) cfg.rules.dag["import-budget"] = assertRuleLevel(d["import-budget"], "rules.dag.import-budget");
-    if (d.max_transitive_imports !== undefined) {
-      cfg.rules.dag.max_transitive_imports = assertNumber(d.max_transitive_imports, "rules.dag.max_transitive_imports");
-    }
-  }
-
-  if (rules.dedup !== undefined) {
-    const d = assertRecord(rules.dedup, "[rules.dedup]");
-    assertAllowedKeys(d, DEDUP_KEYS, "[rules.dedup]");
-    if (d["exact-ast-clone"] !== undefined) cfg.rules.dedup["exact-ast-clone"] = assertRuleLevel(d["exact-ast-clone"], "rules.dedup.exact-ast-clone");
-    if (d["near-ast-clone"] !== undefined) cfg.rules.dedup["near-ast-clone"] = assertRuleLevel(d["near-ast-clone"], "rules.dedup.near-ast-clone");
-    if (d["similar-signature"] !== undefined) cfg.rules.dedup["similar-signature"] = assertRuleLevel(d["similar-signature"], "rules.dedup.similar-signature");
-    if (d["duplicate-symbol"] !== undefined) cfg.rules.dedup["duplicate-symbol"] = assertRuleLevel(d["duplicate-symbol"], "rules.dedup.duplicate-symbol");
-    if (d.min_statements !== undefined) cfg.rules.dedup.min_statements = assertNumber(d.min_statements, "rules.dedup.min_statements");
-    if (d.jaccard_threshold !== undefined) cfg.rules.dedup.jaccard_threshold = assertNumber(d.jaccard_threshold, "rules.dedup.jaccard_threshold");
-    if (d.name_similarity_threshold !== undefined) cfg.rules.dedup.name_similarity_threshold = assertNumber(d.name_similarity_threshold, "rules.dedup.name_similarity_threshold");
-    if (d.param_jaccard_threshold !== undefined) cfg.rules.dedup.param_jaccard_threshold = assertNumber(d.param_jaccard_threshold, "rules.dedup.param_jaccard_threshold");
-    if (d.method_mode !== undefined) {
-      if (d.method_mode !== "scan" && d.method_mode !== "ignore-overrides" && d.method_mode !== "off") {
-        throw new ConfigError('rules.dedup.method_mode must be "scan", "ignore-overrides", or "off"');
-      }
-      cfg.rules.dedup.method_mode = d.method_mode;
-    }
-    if (d.burst_threshold !== undefined) cfg.rules.dedup.burst_threshold = assertNumber(d.burst_threshold, "rules.dedup.burst_threshold");
-    if (d.ignore_symbols !== undefined) cfg.rules.dedup.ignore_symbols = assertStringArray(d.ignore_symbols, "rules.dedup.ignore_symbols");
-  }
-
-  if (rules.hygiene !== undefined) {
-    const h = assertRecord(rules.hygiene, "[rules.hygiene]");
-    assertAllowedKeys(h, HYGIENE_KEYS, "[rules.hygiene]");
-    if (h["assertionless-test"] !== undefined) cfg.rules.hygiene["assertionless-test"] = assertRuleLevel(h["assertionless-test"], "rules.hygiene.assertionless-test");
-    if (h["tautological-check"] !== undefined) cfg.rules.hygiene["tautological-check"] = assertRuleLevel(h["tautological-check"], "rules.hygiene.tautological-check");
-    if (h["untargeted-test"] !== undefined) cfg.rules.hygiene["untargeted-test"] = assertRuleLevel(h["untargeted-test"], "rules.hygiene.untargeted-test");
-    if (h["tracker-test-name"] !== undefined) cfg.rules.hygiene["tracker-test-name"] = assertRuleLevel(h["tracker-test-name"], "rules.hygiene.tracker-test-name");
-    if (h["ad-hoc-bypass"] !== undefined) cfg.rules.hygiene["ad-hoc-bypass"] = assertRuleLevel(h["ad-hoc-bypass"], "rules.hygiene.ad-hoc-bypass");
-    if (h["generated-code"] !== undefined) cfg.rules.hygiene["generated-code"] = assertRuleLevel(h["generated-code"], "rules.hygiene.generated-code");
-    if (h["max-complexity"] !== undefined) cfg.rules.hygiene["max-complexity"] = assertRuleLevel(h["max-complexity"], "rules.hygiene.max-complexity");
-    if (h.max_complexity !== undefined) cfg.rules.hygiene.max_complexity = assertNumber(h.max_complexity, "rules.hygiene.max_complexity");
-    if (h.forbidden_name_patterns !== undefined) cfg.rules.hygiene.forbidden_name_patterns = assertStringArray(h.forbidden_name_patterns, "rules.hygiene.forbidden_name_patterns");
-    if (h.extra_assert_calls !== undefined) cfg.rules.hygiene.extra_assert_calls = assertStringArray(h.extra_assert_calls, "rules.hygiene.extra_assert_calls");
-  }
-
-  if (rules.coverage !== undefined) {
-    const c = assertRecord(rules.coverage, "[rules.coverage]");
-    assertAllowedKeys(c, COVERAGE_KEYS, "[rules.coverage]");
-    if (c["project-floor"] !== undefined) cfg.rules.coverage["project-floor"] = assertRuleLevel(c["project-floor"], "rules.coverage.project-floor");
-    if (c["file-floor"] !== undefined) cfg.rules.coverage["file-floor"] = assertRuleLevel(c["file-floor"], "rules.coverage.file-floor");
-    if (c.project_min !== undefined) cfg.rules.coverage.project_min = assertFloor(c.project_min, "rules.coverage.project_min");
-    if (c.line_floor !== undefined) cfg.rules.coverage.line_floor = assertFloor(c.line_floor, "rules.coverage.line_floor");
-    if (c.branch_floor !== undefined) cfg.rules.coverage.branch_floor = assertFloor(c.branch_floor, "rules.coverage.branch_floor");
-    if (c.file_min !== undefined) cfg.rules.coverage.file_min = assertFloor(c.file_min, "rules.coverage.file_min");
-    if (c.groups !== undefined) {
-      const groups = assertRecord(c.groups, "[rules.coverage.groups]");
-      for (const [pattern, floor] of Object.entries(groups)) {
-        cfg.rules.coverage.groups[pattern] = assertFloor(floor, `rules.coverage.groups.${pattern}`);
-      }
-    }
-    if (c.env !== undefined) {
-      const envObj = assertRecord(c.env, "[rules.coverage.env]");
-      for (const [k, v] of Object.entries(envObj)) {
-        if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") {
-          throw new ConfigError(`rules.coverage.env.${k} must be a string, number, or boolean`);
-        }
-        cfg.rules.coverage.env[k] = v;
-      }
-    }
-  }
+  if (rules.dag !== undefined) applyDagRules(cfg.rules.dag, assertRecord(rules.dag, "[rules.dag]"));
+  if (rules.dedup !== undefined) applyDedupRules(cfg.rules.dedup, assertRecord(rules.dedup, "[rules.dedup]"));
+  if (rules.hygiene !== undefined) applyHygieneRules(cfg.rules.hygiene, assertRecord(rules.hygiene, "[rules.hygiene]"));
+  if (rules.coverage !== undefined) applyCoverageRules(cfg.rules.coverage, assertRecord(rules.coverage, "[rules.coverage]"));
 }
 
 export function applyInlineConfig(base: PareConfig, inlineToml: string): PareConfig {

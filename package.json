@@ -20,8 +20,9 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.mjs",
-    "dogfood": "node -e \"console.log('dogfood: placeholder until Batch B/C land')\""
+    "test": "node --test tests/*.test.mjs tests/conformance/*.test.mjs",
+    "cover": "c8 --reporter=json --reporter=text --include=dist/** npm test && node ./bin/cli.js check --coverage-only --show-missing --coverage coverage/coverage-final.json --line-floor 100 --branch-floor 100 --format text",
+    "dogfood": "node ./bin/cli.js check --fail-on-warn --format text"
   },
   "dependencies": {
     "typescript": "^5.8.0"

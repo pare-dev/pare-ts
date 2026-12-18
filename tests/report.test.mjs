@@ -11,7 +11,9 @@ import {
   encodeText,
   exitCodeForReport,
   filterReport,
+  formatReport,
   loadBaseline,
+  matchRulePattern,
   writeBaseline,
 } from "../dist/report.js";
 

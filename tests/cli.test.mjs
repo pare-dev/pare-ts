@@ -42,6 +42,43 @@ test("CLI returns exit 0 for --version, check, map, affected, and skill install 
     const skillRes = runCli(["skill", "install", "--dest", dir, "--dry-run"], dir);
     assert.equal(skillRes.code, 0);
     assert.match(skillRes.stdout, /dry-run/);
+
+    const helpRes = runCli(["--help"], dir);
+    assert.equal(helpRes.code, 0);
+    assert.match(helpRes.stdout, /Usage:/);
+
+    const baselineRes = runCli(["baseline", "--no-baseline"], dir);
+    assert.equal(baselineRes.code, 0);
+    assert.match(baselineRes.stdout, /Wrote baseline/);
+
+    const flagsRes = runCli(
+      [
+        "check",
+        "--format",
+        "sarif",
+        "--fail-on-warn",
+        "--strict",
+        "--preset",
+        "default",
+        "--forbid-inline",
+        "--select",
+        "dag/*",
+        "--ignore",
+        "hygiene/*",
+        "--no-baseline",
+        "--coverage-only",
+        "--coverage",
+        "missing.json",
+        "--show-missing",
+        "--line-floor",
+        "80",
+        "--branch-floor",
+        "80",
+        ".",
+      ],
+      dir
+    );
+    assert.equal(flagsRes.code, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -56,6 +93,16 @@ test("CLI returns exit 2 for unknown flags, unknown commands, and invalid config
 
     const unknownCmd = runCli(["bogus"], dir);
     assert.equal(unknownCmd.code, 2);
+
+    assert.equal(runCli(["check", "--format", "xml"], dir).code, 2);
+    assert.equal(runCli(["check", "--preset", "invalid"], dir).code, 2);
+    assert.equal(runCli(["check", "--config"], dir).code, 2);
+    assert.equal(runCli(["check", "--config", "nope.toml"], dir).code, 2);
+    assert.equal(runCli(["check", "--line-floor", "abc"], dir).code, 2);
+    assert.equal(runCli(["check", "--line-floor"], dir).code, 2);
+    assert.equal(runCli(["skill", "unknown"], dir).code, 2);
+    assert.equal(runCli(["skill", "install", "--dest"], dir).code, 2);
+    assert.equal(runCli(["skill", "install", "--bogus"], dir).code, 2);
 
     fs.mkdirSync(path.join(dir, ".git"));
     fs.writeFileSync(path.join(dir, "pare.toml"), "invalid_key = 1\n", "utf8");

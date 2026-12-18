@@ -1,4 +1,4 @@
-.PHONY: typecheck build test dogfood check
+.PHONY: typecheck build test cover dogfood check
 
 NPM ?= npm
 
@@ -11,8 +11,10 @@ build:
 test: build
 	$(NPM) test
 
-# Placeholder until Batch B/C land
-dogfood:
+cover: build
+	$(NPM) run cover
+
+dogfood: build
 	$(NPM) run dogfood
 
-check: typecheck build test dogfood
+check: typecheck build test cover dogfood

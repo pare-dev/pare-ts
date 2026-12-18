@@ -47,12 +47,12 @@ export function parseDirectives(sourceText: string): InlineDirective[] {
   const directives: InlineDirective[] = [];
 
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i] ?? "";
+    const line = lines[i]!;
     const match = DIRECTIVE_RE.exec(line);
     if (!match) continue;
 
     const action = match[1] as DirectiveAction;
-    const rest = (match[2] ?? "").trim();
+    const rest = match[2]!.trim();
 
     let rulePart = rest;
     let reason: string | null = null;
@@ -75,46 +75,40 @@ export function parseDirectives(sourceText: string): InlineDirective[] {
   return directives;
 }
 
+function directiveMatchesRule(d: InlineDirective, ruleId: string): boolean {
+  return d.rules.some((p) => matchRulePattern(p, ruleId));
+}
+
+function findDisableRegionDirective(
+  diag: Diagnostic,
+  directives: readonly InlineDirective[]
+): InlineDirective | null {
+  let active: InlineDirective | null = null;
+  for (const d of directives) {
+    if (d.line > diag.line) break;
+    if (d.action === "disable" && directiveMatchesRule(d, diag.rule_id)) {
+      active = d;
+    } else if (d.action === "enable" && directiveMatchesRule(d, diag.rule_id)) {
+      active = null;
+    }
+  }
+  return active;
+}
+
 function findMatchingDirective(
   diag: Diagnostic,
   directives: readonly InlineDirective[]
 ): InlineDirective | null {
-  // Check file-ignore first
   for (const d of directives) {
-    if (d.action === "file-ignore" && d.rules.some((p) => matchRulePattern(p, diag.rule_id))) {
-      return d;
-    }
+    if (d.action === "file-ignore" && directiveMatchesRule(d, diag.rule_id)) return d;
   }
-
-  // Check same-line ignore and previous-line ignore-next-line
   for (const d of directives) {
-    if (
-      d.action === "ignore" &&
-      d.line === diag.line &&
-      d.rules.some((p) => matchRulePattern(p, diag.rule_id))
-    ) {
-      return d;
-    }
-    if (
-      d.action === "ignore-next-line" &&
-      d.line === diag.line - 1 &&
-      d.rules.some((p) => matchRulePattern(p, diag.rule_id))
-    ) {
-      return d;
-    }
+    const isLineMatch =
+      (d.action === "ignore" && d.line === diag.line) ||
+      (d.action === "ignore-next-line" && d.line === diag.line - 1);
+    if (isLineMatch && directiveMatchesRule(d, diag.rule_id)) return d;
   }
-
-  // Check disable/enable regions
-  let activeDisable: InlineDirective | null = null;
-  for (const d of directives) {
-    if (d.line > diag.line) break;
-    if (d.action === "disable" && d.rules.some((p) => matchRulePattern(p, diag.rule_id))) {
-      activeDisable = d;
-    } else if (d.action === "enable" && d.rules.some((p) => matchRulePattern(p, diag.rule_id))) {
-      activeDisable = null;
-    }
-  }
-  return activeDisable;
+  return findDisableRegionDirective(diag, directives);
 }
 
 export function applySuppressions(
@@ -220,6 +214,42 @@ export function detectGeneratedCode(
 const BYPASS_RE =
   /(?:\/\/|\/\*)\s*(@ts-ignore|@ts-nocheck|@ts-expect-error|eslint-disable(?:-next-line|-line)?|biome-ignore)\b([^\r\n*]*)/;
 
+function parseBypassDiagnostic(
+  relPath: string,
+  line: string,
+  lineNum: number,
+  level: "error" | "warn"
+): Diagnostic | null {
+  const match = BYPASS_RE.exec(line);
+  if (!match) return null;
+
+  const directive = match[1]!;
+  const tail = match[2]!.trim();
+  const dashIdx = tail.indexOf("--");
+  const codePart = dashIdx === -1 ? tail : tail.slice(0, dashIdx).trim();
+  const rawReason = dashIdx === -1 ? "" : tail.slice(dashIdx + 2).trim();
+  const reason = rawReason.length > 0 ? rawReason : null;
+  const isReasoned = reason !== null;
+
+  return {
+    rule_id: "hygiene/ad-hoc-bypass",
+    severity: isReasoned ? "note" : level === "error" ? "error" : "warning",
+    strength: isReasoned ? "weak" : level === "error" ? "hard" : "strong",
+    suppressed: isReasoned,
+    suppression_reason: reason,
+    file: relPath,
+    line: lineNum,
+    col: match.index + 1,
+    message: isReasoned
+      ? `Documented ad-hoc bypass '${directive}'`
+      : `Unexplained ad-hoc bypass '${directive}'`,
+    fingerprint: computeFingerprint("hygiene/ad-hoc-bypass", `${relPath}:${directive}:${codePart}`),
+    hint: codePart.length > 0
+      ? "Attach `-- <reason>` explaining why this bypass is required"
+      : "Specify the exact rule/error code and attach `-- <reason>`",
+  };
+}
+
 export function detectAdHocBypasses(
   relPath: string,
   sourceText: string,
@@ -228,47 +258,9 @@ export function detectAdHocBypasses(
   if (level === "off") return [];
   const lines = sourceText.split(/\r?\n/);
   const diags: Diagnostic[] = [];
-
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i] ?? "";
-    const match = BYPASS_RE.exec(line);
-    if (!match) continue;
-
-    const directive = match[1] ?? "";
-    const tail = (match[2] ?? "").trim();
-    const dashIdx = tail.indexOf("--");
-    let codePart = tail;
-    let reason: string | null = null;
-
-    if (dashIdx !== -1) {
-      codePart = tail.slice(0, dashIdx).trim();
-      const rawReason = tail.slice(dashIdx + 2).trim();
-      reason = rawReason.length > 0 ? rawReason : null;
-    }
-
-    const hasCode = codePart.length > 0;
-    const isReasoned = reason !== null;
-
-    const hint = hasCode
-      ? "Attach `-- <reason>` explaining why this bypass is required"
-      : "Specify the exact rule/error code and attach `-- <reason>`";
-
-    diags.push({
-      rule_id: "hygiene/ad-hoc-bypass",
-      severity: isReasoned ? "note" : level === "error" ? "error" : "warning",
-      strength: isReasoned ? "weak" : level === "error" ? "hard" : "strong",
-      suppressed: isReasoned,
-      suppression_reason: reason,
-      file: relPath,
-      line: i + 1,
-      col: (match.index ?? 0) + 1,
-      message: isReasoned
-        ? `Documented ad-hoc bypass '${directive}'`
-        : `Unexplained ad-hoc bypass '${directive}'`,
-      fingerprint: computeFingerprint("hygiene/ad-hoc-bypass", `${relPath}:${directive}:${codePart}`),
-      hint,
-    });
+    const diag = parseBypassDiagnostic(relPath, lines[i]!, i + 1, level);
+    if (diag) diags.push(diag);
   }
-
   return diags;
 }

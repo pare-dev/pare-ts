@@ -59,6 +59,71 @@ function splitPatterns(raw: string): string[] {
     .filter((s) => s.length > 0);
 }
 
+function requireArg(flag: string, args: string[], index: number): string {
+  const val = args[index];
+  if (!val) throw new ConfigError(`Missing value for ${flag}`);
+  return val;
+}
+
+function applyValueFlag(
+  arg: string,
+  args: string[],
+  nextIndex: number,
+  parsed: ParsedCheckArgs
+): boolean {
+  if (arg === "--format") {
+    const val = requireArg(arg, args, nextIndex);
+    if (val !== "text" && val !== "json" && val !== "sarif") {
+      throw new ConfigError(`Invalid --format value: ${val}`);
+    }
+    parsed.format = val;
+    return true;
+  }
+  if (arg === "--preset") {
+    const val = requireArg(arg, args, nextIndex);
+    if (val !== "default" && val !== "strict") {
+      throw new ConfigError(`Invalid --preset value: ${val}`);
+    }
+    parsed.preset = val;
+    return true;
+  }
+  if (arg === "--config") {
+    parsed.configPath = requireArg(arg, args, nextIndex);
+    return true;
+  }
+  if (arg === "--select") {
+    parsed.select.push(...splitPatterns(requireArg(arg, args, nextIndex)));
+    return true;
+  }
+  if (arg === "--ignore") {
+    parsed.ignore.push(...splitPatterns(requireArg(arg, args, nextIndex)));
+    return true;
+  }
+  if (arg === "--coverage") {
+    parsed.coveragePath = requireArg(arg, args, nextIndex);
+    return true;
+  }
+  if (arg === "--line-floor") {
+    parsed.lineFloor = parseNumberFlag(arg, args[nextIndex]);
+    return true;
+  }
+  if (arg === "--branch-floor") {
+    parsed.branchFloor = parseNumberFlag(arg, args[nextIndex]);
+    return true;
+  }
+  return false;
+}
+
+function applyBoolFlag(arg: string, parsed: ParsedCheckArgs): boolean {
+  if (arg === "--fail-on-warn") { parsed.failOnWarn = true; return true; }
+  if (arg === "--strict") { parsed.strict = true; return true; }
+  if (arg === "--forbid-inline") { parsed.forbidInline = true; return true; }
+  if (arg === "--no-baseline") { parsed.noBaseline = true; return true; }
+  if (arg === "--coverage-only") { parsed.coverageOnly = true; return true; }
+  if (arg === "--show-missing") { parsed.showMissing = true; return true; }
+  return false;
+}
+
 function parseCheckArgs(args: string[]): ParsedCheckArgs {
   const parsed: ParsedCheckArgs = {
     format: "text",
@@ -74,56 +139,16 @@ function parseCheckArgs(args: string[]): ParsedCheckArgs {
   };
 
   for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i] ?? "";
-    if (arg === "--format") {
-      const val = args[++i];
-      if (val !== "text" && val !== "json" && val !== "sarif") {
-        throw new ConfigError(`Invalid --format value: ${val ?? ""}`);
-      }
-      parsed.format = val;
-    } else if (arg === "--fail-on-warn") {
-      parsed.failOnWarn = true;
-    } else if (arg === "--strict") {
-      parsed.strict = true;
-    } else if (arg === "--preset") {
-      const val = args[++i];
-      if (val !== "default" && val !== "strict") {
-        throw new ConfigError(`Invalid --preset value: ${val ?? ""}`);
-      }
-      parsed.preset = val;
-    } else if (arg === "--forbid-inline") {
-      parsed.forbidInline = true;
-    } else if (arg === "--config") {
-      const val = args[++i];
-      if (!val) throw new ConfigError("Missing value for --config");
-      parsed.configPath = val;
-    } else if (arg === "--select") {
-      const val = args[++i];
-      if (!val) throw new ConfigError("Missing value for --select");
-      parsed.select.push(...splitPatterns(val));
-    } else if (arg === "--ignore") {
-      const val = args[++i];
-      if (!val) throw new ConfigError("Missing value for --ignore");
-      parsed.ignore.push(...splitPatterns(val));
-    } else if (arg === "--no-baseline") {
-      parsed.noBaseline = true;
-    } else if (arg === "--coverage-only") {
-      parsed.coverageOnly = true;
-    } else if (arg === "--coverage") {
-      const val = args[++i];
-      if (!val) throw new ConfigError("Missing value for --coverage");
-      parsed.coveragePath = val;
-    } else if (arg === "--show-missing") {
-      parsed.showMissing = true;
-    } else if (arg === "--line-floor") {
-      parsed.lineFloor = parseNumberFlag("--line-floor", args[++i]);
-    } else if (arg === "--branch-floor") {
-      parsed.branchFloor = parseNumberFlag("--branch-floor", args[++i]);
-    } else if (arg.startsWith("-")) {
-      throw new ConfigError(`Unknown flag: ${arg}`);
-    } else {
-      parsed.paths.push(arg);
+    const arg = args[i]!;
+    if (applyBoolFlag(arg, parsed)) continue;
+    if (applyValueFlag(arg, args, i + 1, parsed)) {
+      i += 1;
+      continue;
     }
+    if (arg.startsWith("-")) {
+      throw new ConfigError(`Unknown flag: ${arg}`);
+    }
+    parsed.paths.push(arg);
   }
 
   return parsed;
@@ -154,7 +179,7 @@ function runSkillCommand(args: string[], io: CliIo): number {
   let dest: string | undefined;
   let dryRun = false;
   for (let i = 1; i < args.length; i += 1) {
-    const arg = args[i] ?? "";
+    const arg = args[i]!;
     if (arg === "--dest") {
       const val = args[++i];
       if (!val) {
@@ -170,12 +195,61 @@ function runSkillCommand(args: string[], io: CliIo): number {
     }
   }
 
-  const res = installSkill({
-    ...(dest !== undefined ? { dest } : {}),
-    dryRun,
-  });
+  const res = installSkill({ dest, dryRun });
   io.stdout(`pare-ts skill install: ${res.status} (${res.destPath})\n`);
   return 0;
+}
+
+function runCheckOrBaseline(cmd: "check" | "baseline", rest: string[], cwd: string, io: CliIo): number {
+  const parsed = parseCheckArgs(rest);
+  const overrides: CliConfigOverrides = {
+    ...(parsed.configPath !== undefined ? { configPath: parsed.configPath } : {}),
+    ...(parsed.preset !== undefined ? { preset: parsed.preset } : {}),
+    strict: parsed.strict,
+    forbidInline: parsed.forbidInline,
+    ...(parsed.lineFloor !== undefined ? { lineFloor: parsed.lineFloor } : {}),
+    ...(parsed.branchFloor !== undefined ? { branchFloor: parsed.branchFloor } : {}),
+  };
+  const cfg = loadConfig(cwd, overrides);
+  const rawReport = runCheck(cwd, cfg, parsed.paths, {
+    coverageOnly: parsed.coverageOnly,
+    ...(parsed.coveragePath !== undefined ? { coveragePath: parsed.coveragePath } : {}),
+    showMissing: parsed.showMissing,
+  });
+  const baseline = parsed.noBaseline ? null : loadBaseline(path.resolve(cwd, cfg.project.baseline));
+  const report = filterReport(rawReport, {
+    select: parsed.select,
+    ignore: parsed.ignore,
+    strict: cfg.project.preset === "strict",
+    baseline,
+  });
+
+  if (cmd === "baseline") {
+    const outPath = path.resolve(cwd, cfg.project.baseline);
+    writeBaseline(outPath, report);
+    io.stdout(`Wrote baseline with ${report.diagnostics.length} entr(y/ies) to ${outPath}\n`);
+    return 0;
+  }
+
+  io.stdout(formatReport(report, parsed.format));
+  return exitCodeForReport(report, parsed.failOnWarn);
+}
+
+function dispatchCommand(cmd: string, rest: string[], cwd: string, io: CliIo): number {
+  if (cmd === "skill") return runSkillCommand(rest, io);
+  if (cmd === "check" || cmd === "baseline") return runCheckOrBaseline(cmd, rest, cwd, io);
+  if (cmd === "map") {
+    const cfg = loadConfig(cwd);
+    io.stdout(JSON.stringify({ tool: "pare-ts", modules: runMap(cwd, cfg, rest) }, null, 2) + "\n");
+    return 0;
+  }
+  if (cmd === "affected") {
+    const cfg = loadConfig(cwd);
+    io.stdout(JSON.stringify({ tool: "pare-ts", affected_tests: runAffected(cwd, cfg, rest) }, null, 2) + "\n");
+    return 0;
+  }
+  io.stderr(`Unknown command: ${cmd}\n`);
+  return 2;
 }
 
 export function main(argv: string[], io: CliIo = DEFAULT_IO): number {
@@ -188,69 +262,13 @@ export function main(argv: string[], io: CliIo = DEFAULT_IO): number {
     return 0;
   }
 
-  const cmd = argv[0];
-  const rest = argv.slice(1);
   const cwd = io.cwd ?? process.cwd();
-
   try {
-    if (cmd === "skill") {
-      return runSkillCommand(rest, io);
-    }
-
-    if (cmd === "check" || cmd === "baseline") {
-      const parsed = parseCheckArgs(rest);
-      const overrides: CliConfigOverrides = {
-        ...(parsed.configPath !== undefined ? { configPath: parsed.configPath } : {}),
-        ...(parsed.preset !== undefined ? { preset: parsed.preset } : {}),
-        strict: parsed.strict,
-        forbidInline: parsed.forbidInline,
-        ...(parsed.lineFloor !== undefined ? { lineFloor: parsed.lineFloor } : {}),
-        ...(parsed.branchFloor !== undefined ? { branchFloor: parsed.branchFloor } : {}),
-      };
-      const cfg = loadConfig(cwd, overrides);
-      const rawReport = runCheck(cwd, cfg, parsed.paths);
-      const baseline = parsed.noBaseline ? null : loadBaseline(path.resolve(cwd, cfg.project.baseline));
-      const report = filterReport(rawReport, {
-        select: parsed.select,
-        ignore: parsed.ignore,
-        strict: cfg.project.preset === "strict",
-        baseline,
-      });
-
-      if (cmd === "baseline") {
-        const outPath = path.resolve(cwd, cfg.project.baseline);
-        writeBaseline(outPath, report);
-        io.stdout(`Wrote baseline with ${report.diagnostics.length} entr(y/ies) to ${outPath}\n`);
-        return 0;
-      }
-
-      io.stdout(formatReport(report, parsed.format));
-      return exitCodeForReport(report, parsed.failOnWarn);
-    }
-
-    if (cmd === "map") {
-      const cfg = loadConfig(cwd);
-      const modules = runMap(cwd, cfg, rest);
-      io.stdout(JSON.stringify({ tool: "pare-ts", modules }, null, 2) + "\n");
-      return 0;
-    }
-
-    if (cmd === "affected") {
-      const cfg = loadConfig(cwd);
-      const affectedTests = runAffected(cwd, cfg, rest);
-      io.stdout(JSON.stringify({ tool: "pare-ts", affected_tests: affectedTests }, null, 2) + "\n");
-      return 0;
-    }
-
-    io.stderr(`Unknown command: ${cmd}\n`);
-    return 2;
+    return dispatchCommand(argv[0]!, argv.slice(1), cwd, io);
   } catch (err) {
-    if (err instanceof ConfigError) {
-      io.stderr(`pare-ts config error: ${err.message}\n`);
-      return 2;
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    io.stderr(`pare-ts error: ${msg}\n`);
+    const prefix = err instanceof ConfigError ? "pare-ts config error" : "pare-ts error";
+    const msg = (err as Error).message;
+    io.stderr(`${prefix}: ${msg}\n`);
     return 2;
   }
 }

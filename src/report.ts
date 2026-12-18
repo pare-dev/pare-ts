@@ -107,13 +107,14 @@ export function sortDiagnostics(diagnostics: readonly Diagnostic[]): Diagnostic[
       line: Math.max(1, d.line),
       col: Math.max(1, d.col),
     }))
-    .sort((a, b) => {
-      if (a.file !== b.file) return a.file < b.file ? -1 : 1;
-      if (a.line !== b.line) return a.line - b.line;
-      if (a.col !== b.col) return a.col - b.col;
-      if (a.rule_id !== b.rule_id) return a.rule_id < b.rule_id ? -1 : 1;
-      return a.fingerprint < b.fingerprint ? -1 : a.fingerprint > b.fingerprint ? 1 : 0;
-    });
+    .sort(
+      (a, b) =>
+        a.file.localeCompare(b.file) ||
+        a.line - b.line ||
+        a.col - b.col ||
+        a.rule_id.localeCompare(b.rule_id) ||
+        a.fingerprint.localeCompare(b.fingerprint)
+    );
 }
 
 export function buildReport(diagnostics: readonly Diagnostic[]): PareReport {
@@ -177,10 +178,7 @@ export function filterReport(report: PareReport, options: FilterOptions = {}): P
 export function loadBaseline(filePath: string): BaselineFile | null {
   if (!fs.existsSync(filePath)) return null;
   const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as BaselineFile;
-  return {
-    schema_version: "0.1",
-    entries: Array.isArray(raw.entries) ? raw.entries : [],
-  };
+  return { schema_version: "0.1", entries: raw.entries };
 }
 
 export function createBaselineFromReport(report: PareReport): BaselineFile {
@@ -193,11 +191,12 @@ export function createBaselineFromReport(report: PareReport): BaselineFile {
     seen.add(key);
     entries.push({ rule_id: d.rule_id, file, fingerprint: d.fingerprint });
   }
-  entries.sort((a, b) => {
-    if (a.file !== b.file) return a.file < b.file ? -1 : 1;
-    if (a.rule_id !== b.rule_id) return a.rule_id < b.rule_id ? -1 : 1;
-    return a.fingerprint < b.fingerprint ? -1 : a.fingerprint > b.fingerprint ? 1 : 0;
-  });
+  entries.sort(
+    (a, b) =>
+      a.file.localeCompare(b.file) ||
+      a.rule_id.localeCompare(b.rule_id) ||
+      a.fingerprint.localeCompare(b.fingerprint)
+  );
   return { schema_version: "0.1", entries };
 }
 

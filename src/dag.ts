@@ -28,14 +28,12 @@ function getLineCol(sf: ts.SourceFile, pos: number): { line: number; col: number
 
 function isPureTypeImport(decl: ts.ImportDeclaration): boolean {
   const clause = decl.importClause;
-  if (!clause) return false; // side-effect import: `import "./x"`
+  if (!clause) return false;
   if (clause.isTypeOnly) return true;
-  if (clause.name) return false; // default value import
-  const bindings = clause.namedBindings;
-  if (!bindings) return false;
-  if (ts.isNamespaceImport(bindings)) return false;
-  if (bindings.elements.length === 0) return false;
-  return bindings.elements.every((el) => el.isTypeOnly);
+  if (clause.name || !clause.namedBindings) return false;
+  if (ts.isNamespaceImport(clause.namedBindings)) return false;
+  const elements = clause.namedBindings.elements;
+  return elements.length > 0 && elements.every((el) => el.isTypeOnly);
 }
 
 function isPureTypeExport(decl: ts.ExportDeclaration): boolean {
@@ -109,114 +107,117 @@ export function buildDependencyGraph(
   const nodes = new Map<string, ModuleNode>();
   const sortedFiles = [...files.keys()].sort();
   for (const relPath of sortedFiles) {
-    const sf = files.get(relPath);
-    if (!sf) continue;
-    nodes.set(relPath, extractModuleNode(relPath, sf, rootDir, tsPaths));
+    nodes.set(relPath, extractModuleNode(relPath, files.get(relPath)!, rootDir, tsPaths));
   }
   return { nodes };
 }
 
 function canonicalizeCycle(cycle: string[]): string[] {
-  if (cycle.length === 0) return cycle;
   let minIdx = 0;
   for (let i = 1; i < cycle.length; i += 1) {
-    if ((cycle[i] ?? "") < (cycle[minIdx] ?? "")) {
+    if (cycle[i]! < cycle[minIdx]!) {
       minIdx = i;
     }
   }
   return [...cycle.slice(minIdx), ...cycle.slice(0, minIdx)];
 }
 
+function findImportCycles(graph: DependencyGraph, level: "error" | "warn"): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const seenCycles = new Set<string>();
+  const color = new Map<string, 0 | 1 | 2>();
+  const stack: string[] = [];
+
+  const recordCycle = (u: string, edge: ModuleEdge): void => {
+    const idx = stack.indexOf(edge.target);
+    const canon = canonicalizeCycle(stack.slice(idx));
+    const key = canon.join(" -> ");
+    if (seenCycles.has(key)) return;
+    seenCycles.add(key);
+    const chain = [...canon, canon[0]].join(" -> ");
+    diagnostics.push({
+      rule_id: "dag/import-cycle",
+      severity: level === "error" ? "error" : "warning",
+      strength: level === "error" ? "hard" : "strong",
+      suppressed: false,
+      suppression_reason: null,
+      file: u,
+      line: edge.line,
+      col: edge.col,
+      message: `Runtime import cycle detected: ${chain}`,
+      fingerprint: computeFingerprint("dag/import-cycle", key),
+      hint: "Break the cycle with `import type` or extract shared logic into a leaf module",
+    });
+  };
+
+  const dfs = (u: string): void => {
+    color.set(u, 1);
+    stack.push(u);
+    const node = graph.nodes.get(u)!;
+    for (const edge of node.runtimeEdges) {
+      if (!graph.nodes.has(edge.target)) continue;
+      const c = color.get(edge.target) ?? 0;
+      if (c === 1) recordCycle(u, edge);
+      else if (c === 0) dfs(edge.target);
+    }
+    stack.pop();
+    color.set(u, 2);
+  };
+
+  for (const file of [...graph.nodes.keys()].sort()) {
+    if ((color.get(file) ?? 0) === 0) dfs(file);
+  }
+  return diagnostics;
+}
+
+function countTransitiveImports(graph: DependencyGraph, startFile: string): number {
+  const visited = new Set<string>();
+  const queue: string[] = [startFile];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const node = graph.nodes.get(cur)!;
+    for (const edge of [...node.runtimeEdges, ...node.dynamicEdges]) {
+      if (edge.target !== startFile && !visited.has(edge.target) && graph.nodes.has(edge.target)) {
+        visited.add(edge.target);
+        queue.push(edge.target);
+      }
+    }
+  }
+  return visited.size;
+}
+
+function checkImportBudgets(graph: DependencyGraph, cfg: DagRulesConfig): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const level = cfg["import-budget"];
+  for (const file of [...graph.nodes.keys()].sort()) {
+    const count = countTransitiveImports(graph, file);
+    if (count > cfg.max_transitive_imports) {
+      diagnostics.push({
+        rule_id: "dag/import-budget",
+        severity: level === "error" ? "error" : "warning",
+        strength: level === "error" ? "hard" : "strong",
+        suppressed: false,
+        suppression_reason: null,
+        file,
+        line: 1,
+        col: 1,
+        message: `Module transitively imports ${count} modules (budget: ${cfg.max_transitive_imports})`,
+        fingerprint: computeFingerprint("dag/import-budget", file),
+        hint: "Split barrel re-exports or decouple high-fan-out dependencies",
+      });
+    }
+  }
+  return diagnostics;
+}
+
 export function evaluateDagRules(graph: DependencyGraph, cfg: DagRulesConfig): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
-
   if (cfg["import-cycle"] !== "off") {
-    const seenCycles = new Set<string>();
-    const color = new Map<string, 0 | 1 | 2>();
-    const stack: string[] = [];
-
-    const dfs = (u: string): void => {
-      color.set(u, 1);
-      stack.push(u);
-      const node = graph.nodes.get(u);
-      if (node) {
-        for (const edge of node.runtimeEdges) {
-          const v = edge.target;
-          if (!graph.nodes.has(v)) continue;
-          const c = color.get(v) ?? 0;
-          if (c === 1) {
-            const idx = stack.indexOf(v);
-            const rawCycle = stack.slice(idx);
-            const canon = canonicalizeCycle(rawCycle);
-            const key = canon.join(" -> ");
-            if (!seenCycles.has(key)) {
-              seenCycles.add(key);
-              const chain = [...canon, canon[0]].join(" -> ");
-              diagnostics.push({
-                rule_id: "dag/import-cycle",
-                severity: cfg["import-cycle"] === "error" ? "error" : "warning",
-                strength: cfg["import-cycle"] === "error" ? "hard" : "strong",
-                suppressed: false,
-                suppression_reason: null,
-                file: u,
-                line: edge.line,
-                col: edge.col,
-                message: `Runtime import cycle detected: ${chain}`,
-                fingerprint: computeFingerprint("dag/import-cycle", key),
-                hint: "Break the cycle with `import type` or extract shared logic into a leaf module",
-              });
-            }
-          } else if (c === 0) {
-            dfs(v);
-          }
-        }
-      }
-      stack.pop();
-      color.set(u, 2);
-    };
-
-    for (const file of [...graph.nodes.keys()].sort()) {
-      if ((color.get(file) ?? 0) === 0) {
-        dfs(file);
-      }
-    }
+    diagnostics.push(...findImportCycles(graph, cfg["import-cycle"]));
   }
-
   if (cfg["import-budget"] !== "off") {
-    for (const file of [...graph.nodes.keys()].sort()) {
-      const visited = new Set<string>();
-      const queue: string[] = [file];
-      while (queue.length > 0) {
-        const cur = queue.shift();
-        if (!cur) continue;
-        const node = graph.nodes.get(cur);
-        if (!node) continue;
-        for (const edge of [...node.runtimeEdges, ...node.dynamicEdges]) {
-          if (edge.target !== file && !visited.has(edge.target) && graph.nodes.has(edge.target)) {
-            visited.add(edge.target);
-            queue.push(edge.target);
-          }
-        }
-      }
-
-      if (visited.size > cfg.max_transitive_imports) {
-        diagnostics.push({
-          rule_id: "dag/import-budget",
-          severity: cfg["import-budget"] === "error" ? "error" : "warning",
-          strength: cfg["import-budget"] === "error" ? "hard" : "strong",
-          suppressed: false,
-          suppression_reason: null,
-          file,
-          line: 1,
-          col: 1,
-          message: `Module transitively imports ${visited.size} modules (budget: ${cfg.max_transitive_imports})`,
-          fingerprint: computeFingerprint("dag/import-budget", file),
-          hint: "Split barrel re-exports or decouple high-fan-out dependencies",
-        });
-      }
-    }
+    diagnostics.push(...checkImportBudgets(graph, cfg));
   }
-
   return diagnostics;
 }
 
@@ -264,8 +265,7 @@ export function computeAffectedTests(
   }
 
   while (queue.length > 0) {
-    const cur = queue.shift();
-    if (!cur) continue;
+    const cur = queue.shift()!;
     const dependents = reverse.get(cur);
     if (!dependents) continue;
     for (const dep of dependents) {

@@ -76,3 +76,33 @@ it("empty", () => {});
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("directives cover ignore, ignore-next-line, disable/enable, forbid_inline, and unreasoned escalation", () => {
+  const dir = makeFixture({
+    "tests/regions.test.ts": `
+// pare: disable hygiene/assertionless-test -- legacy block
+it("disabled", () => {});
+// pare: enable hygiene/assertionless-test
+// pare: ignore-next-line hygiene/assertionless-test
+it("unreasoned", () => {});
+it("same line", () => {}); // pare: ignore hygiene/assertionless-test -- ok
+`,
+  });
+
+  try {
+    const cfg = defaultConfig();
+    const r1 = runCheck(dir, cfg);
+    assert.equal(r1.summary.weak_warnings, 2);
+    assert.equal(r1.summary.strong_warnings, 1);
+
+    cfg.governance.require_suppression_reason = true;
+    const r2 = runCheck(dir, cfg);
+    assert.equal(r2.summary.errors, 1);
+
+    cfg.governance.forbid_inline_suppressions = true;
+    const r3 = runCheck(dir, cfg);
+    assert.equal(r3.summary.errors, 3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

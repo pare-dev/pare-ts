@@ -3,6 +3,11 @@ import path from "node:path";
 import ts from "typescript";
 import { applyInlineConfig, type PareConfig } from "./config.js";
 import {
+  discoverCoverageArtifact,
+  evaluateCoverageRules,
+  parseCoverageArtifact,
+} from "./coverage.js";
+import {
   buildDependencyGraph,
   buildModuleMap,
   computeAffectedTests,
@@ -51,38 +56,62 @@ export function indexWorkspace(
   return { rootDir: absRoot, files, graph };
 }
 
+export interface CheckOptions {
+  coverageOnly?: boolean;
+  coveragePath?: string;
+  showMissing?: boolean;
+}
+
 export function runCheck(
   rootDir: string,
   cfg: PareConfig,
-  targetPaths: readonly string[] = []
+  targetPaths: readonly string[] = [],
+  options: CheckOptions = {}
 ): PareReport {
   const ws = indexWorkspace(rootDir, targetPaths, cfg.project.exclude);
   const allDiagnostics: Diagnostic[] = [];
 
-  // DAG diagnostics (indexed by file so inline directives can suppress them)
-  const dagDiags = evaluateDagRules(ws.graph, cfg.rules.dag);
-  const dagByFile = new Map<string, Diagnostic[]>();
-  for (const d of dagDiags) {
-    const list = dagByFile.get(d.file) ?? [];
-    list.push(d);
-    dagByFile.set(d.file, list);
-  }
-
-  for (const [rel, { text, sf }] of ws.files.entries()) {
-    const inlineBlock = extractInlineMetadataBlock(text);
-    const fileCfg = inlineBlock ? applyInlineConfig(cfg, inlineBlock) : cfg;
-    const directives = parseDirectives(text);
-
-    const fileDiags: Diagnostic[] = [...(dagByFile.get(rel) ?? [])];
-    fileDiags.push(...detectGeneratedCode(rel, text, fileCfg.rules.hygiene["generated-code"]));
-
-    if (!isGeneratedFile(rel, text)) {
-      fileDiags.push(...detectAdHocBypasses(rel, text, fileCfg.rules.hygiene["ad-hoc-bypass"]));
-      fileDiags.push(...evaluateHygieneRules(rel, sf, fileCfg.rules.hygiene));
+  if (!options.coverageOnly) {
+    // DAG diagnostics (indexed by file so inline directives can suppress them)
+    const dagDiags = evaluateDagRules(ws.graph, cfg.rules.dag);
+    const dagByFile = new Map<string, Diagnostic[]>();
+    for (const d of dagDiags) {
+      const list = dagByFile.get(d.file) ?? [];
+      list.push(d);
+      dagByFile.set(d.file, list);
     }
 
-    const processed = applySuppressions(fileDiags, directives, fileCfg.governance);
-    allDiagnostics.push(...processed);
+    for (const [rel, { text, sf }] of ws.files.entries()) {
+      const inlineBlock = extractInlineMetadataBlock(text);
+      const fileCfg = inlineBlock ? applyInlineConfig(cfg, inlineBlock) : cfg;
+      const directives = parseDirectives(text);
+
+      const fileDiags: Diagnostic[] = [...(dagByFile.get(rel) ?? [])];
+      fileDiags.push(...detectGeneratedCode(rel, text, fileCfg.rules.hygiene["generated-code"]));
+
+      if (!isGeneratedFile(rel, text)) {
+        fileDiags.push(...detectAdHocBypasses(rel, text, fileCfg.rules.hygiene["ad-hoc-bypass"]));
+        fileDiags.push(...evaluateHygieneRules(rel, sf, fileCfg.rules.hygiene));
+      }
+
+      const processed = applySuppressions(fileDiags, directives, fileCfg.governance);
+      allDiagnostics.push(...processed);
+    }
+  }
+
+  const covFile = discoverCoverageArtifact(rootDir, options.coveragePath);
+  if (covFile) {
+    const covData = parseCoverageArtifact(covFile, rootDir);
+    const sfMap = new Map<string, ts.SourceFile>();
+    for (const [rel, { sf }] of ws.files.entries()) {
+      sfMap.set(rel, sf);
+    }
+    allDiagnostics.push(
+      ...evaluateCoverageRules(covData, cfg.rules.coverage, {
+        showMissing: Boolean(options.showMissing),
+        sourceFiles: sfMap,
+      })
+    );
   }
 
   return buildReport(allDiagnostics);

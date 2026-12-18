@@ -4,9 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export interface SkillInstallOptions {
-  dest?: string;
-  dryRun?: boolean;
-  sourcePath?: string;
+  dest?: string | undefined;
+  dryRun?: boolean | undefined;
+  sourcePath?: string | undefined;
 }
 
 export interface SkillInstallResult {
@@ -45,21 +45,7 @@ function atomicWriteFileSync(destPath: string, content: string): void {
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = path.join(dir, `.SKILL.md.tmp.${process.pid}.${Date.now()}`);
   fs.writeFileSync(tmpPath, content, "utf8");
-  try {
-    fs.renameSync(tmpPath, destPath);
-  } catch (err) {
-    try {
-      if (fs.existsSync(destPath)) {
-        fs.unlinkSync(destPath);
-      }
-      fs.renameSync(tmpPath, destPath);
-    } catch {
-      if (fs.existsSync(tmpPath)) {
-        fs.unlinkSync(tmpPath);
-      }
-      throw err;
-    }
-  }
+  fs.renameSync(tmpPath, destPath);
 }
 
 export function installSkill(options: SkillInstallOptions = {}): SkillInstallResult {

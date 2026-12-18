@@ -15,7 +15,7 @@ jobs:
   typecheck:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
+      - name: Checkout pare-ts
         uses: actions/checkout@v7
 
       - name: Setup Node.js
@@ -41,23 +41,32 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node-version: ["22"]
     steps:
-      - name: Checkout code
+      - name: Checkout pare-ts
         uses: actions/checkout@v7
+        with:
+          path: pare-ts
+
+      - name: Checkout pare-spec
+        uses: actions/checkout@v7
+        with:
+          repository: pare-dev/pare-spec
+          path: pare-spec
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
+          cache-dependency-path: pare-ts/package-lock.json
 
       - name: Install dependencies
+        working-directory: pare-ts
         run: npm ci
 
-      - name: Run build and tests
-        run: make test
+      - name: Run full check (typecheck, build, test, cover, dogfood)
+        working-directory: pare-ts
+        run: make check
 
       - name: Verify CLI entrypoint
+        working-directory: pare-ts
         run: node bin/cli.js --version
-
-      - name: Run dogfood check
-        run: make dogfood
