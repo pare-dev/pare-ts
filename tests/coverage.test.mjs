@@ -11,6 +11,7 @@ import {
   parseCoverageArtifact,
 } from "../dist/coverage.js";
 import { runCheck } from "../dist/engine.js";
+import { encodeJson, encodeText } from "../dist/report.js";
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "pare-ts-cov-"));
@@ -125,6 +126,82 @@ test("coverage masks inactive process.platform branches via three-valued static 
     }), true);
     assert.equal(evalGuardText("!(process.platform === 'win32')", { "process.platform": "linux" }), true);
     assert.equal(evalGuardText("UNKNOWN_FLAG === 'on'", {}), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("coverage_summary is emitted by default in text and JSON for both passing and failing files", () => {
+  const dir = makeTempDir();
+  try {
+    const covPath = path.join(dir, "coverage.json");
+    fs.writeFileSync(
+      covPath,
+      JSON.stringify({
+        meta: { producer: "test", version: "0.1.0" },
+        files: {
+          "src/pass.ts": {
+            executed_lines: [1, 2],
+            missing_lines: [],
+            executed_branches: [[1, 2]],
+            missing_branches: [],
+          },
+        },
+      }),
+      "utf8"
+    );
+
+    const cfg = defaultConfig();
+    cfg.rules.coverage.line_floor = 100;
+    cfg.rules.coverage.branch_floor = 100;
+    const passReport = runCheck(dir, cfg, [], { coverageOnly: true, coveragePath: covPath });
+    assert.equal(passReport.summary.errors, 0);
+    assert.ok(passReport.coverage_summary);
+    assert.equal(passReport.coverage_summary.files.length, 1);
+    assert.deepEqual(passReport.coverage_summary.files[0].uncovered_lines, []);
+    assert.equal(passReport.coverage_summary.total.line_percent, 100);
+
+    const passText = encodeText(passReport);
+    assert.match(passText, /Coverage summary:/);
+    assert.match(passText, /src\/pass\.ts: lines 2\/2 \(100\.0%\), branches 1\/1 \(100\.0%\)/);
+    assert.match(passText, /TOTAL: lines 2\/2 \(100\.0%\), branches 1\/1 \(100\.0%\)/);
+    assert.doesNotMatch(passText, /uncovered lines:/);
+
+    const passJson = JSON.parse(encodeJson(passReport));
+    assert.equal(passJson.coverage_summary.total.file, "TOTAL");
+
+    // Now test with a file below 100% (uncovered_lines populated without --show-missing)
+    fs.writeFileSync(
+      covPath,
+      JSON.stringify({
+        meta: { producer: "test", version: "0.1.0" },
+        files: {
+          "src/pass.ts": {
+            executed_lines: [1, 2],
+            missing_lines: [],
+            executed_branches: [[1, 2]],
+            missing_branches: [],
+          },
+          "src/miss.ts": {
+            executed_lines: [1],
+            missing_lines: [4, 2],
+            executed_branches: [[1, 2]],
+            missing_branches: [[1, 4]],
+          },
+        },
+      }),
+      "utf8"
+    );
+
+    const missReport = runCheck(dir, cfg, [], { coverageOnly: true, coveragePath: covPath });
+    const missEntry = missReport.coverage_summary.files.find((f) => f.file === "src/miss.ts");
+    assert.ok(missEntry);
+    assert.deepEqual(missEntry.uncovered_lines, [2, 4]);
+    assert.equal(missReport.coverage_summary.total.lines_covered, 3);
+    assert.equal(missReport.coverage_summary.total.lines_total, 5);
+
+    const missText = encodeText(missReport);
+    assert.match(missText, /src\/miss\.ts: lines 1\/3 \(33\.3%\), branches 1\/2 \(50\.0%\) \| uncovered lines: 2, 4/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

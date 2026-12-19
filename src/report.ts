@@ -30,6 +30,22 @@ export interface ReportSummary {
   suppressed_reasoned: number;
 }
 
+export interface FileCoverageSummary {
+  file: string;
+  lines_covered: number;
+  lines_total: number;
+  line_percent: number;
+  branches_covered: number;
+  branches_total: number;
+  branch_percent: number;
+  uncovered_lines: number[];
+}
+
+export interface CoverageSummary {
+  files: FileCoverageSummary[];
+  total: FileCoverageSummary;
+}
+
 export interface PareReport {
   schema_version: "0.1";
   tool: "pare-ts";
@@ -37,6 +53,7 @@ export interface PareReport {
   spec_ref: string;
   summary: ReportSummary;
   diagnostics: Diagnostic[];
+  coverage_summary?: CoverageSummary;
 }
 
 export interface BaselineEntry {
@@ -117,7 +134,10 @@ export function sortDiagnostics(diagnostics: readonly Diagnostic[]): Diagnostic[
     );
 }
 
-export function buildReport(diagnostics: readonly Diagnostic[]): PareReport {
+export function buildReport(
+  diagnostics: readonly Diagnostic[],
+  coverageSummary?: CoverageSummary
+): PareReport {
   const sorted = sortDiagnostics(diagnostics);
   return {
     schema_version: "0.1",
@@ -126,6 +146,7 @@ export function buildReport(diagnostics: readonly Diagnostic[]): PareReport {
     spec_ref: "v0.1.0",
     summary: summarizeDiagnostics(sorted),
     diagnostics: sorted,
+    ...(coverageSummary ? { coverage_summary: coverageSummary } : {}),
   };
 }
 
@@ -172,7 +193,7 @@ export function filterReport(report: PareReport, options: FilterOptions = {}): P
     }
   }
 
-  return buildReport(filtered);
+  return buildReport(filtered, report.coverage_summary);
 }
 
 export function loadBaseline(filePath: string): BaselineFile | null {
@@ -206,6 +227,14 @@ export function writeBaseline(filePath: string, report: PareReport): BaselineFil
   return baseline;
 }
 
+function formatCoverageLine(entry: FileCoverageSummary): string {
+  let line = `  ${entry.file}: lines ${entry.lines_covered}/${entry.lines_total} (${entry.line_percent.toFixed(1)}%), branches ${entry.branches_covered}/${entry.branches_total} (${entry.branch_percent.toFixed(1)}%)`;
+  if (entry.uncovered_lines.length > 0) {
+    line += ` | uncovered lines: ${entry.uncovered_lines.join(", ")}`;
+  }
+  return line;
+}
+
 export function encodeText(report: PareReport): string {
   const lines: string[] = [];
   for (const d of report.diagnostics) {
@@ -218,6 +247,13 @@ export function encodeText(report: PareReport): string {
     if (d.hint) {
       lines.push(`  hint: ${d.hint}`);
     }
+  }
+  if (report.coverage_summary) {
+    lines.push("Coverage summary:");
+    for (const f of report.coverage_summary.files) {
+      lines.push(formatCoverageLine(f));
+    }
+    lines.push(formatCoverageLine(report.coverage_summary.total));
   }
   const s = report.summary;
   lines.push(

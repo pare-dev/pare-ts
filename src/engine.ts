@@ -4,7 +4,7 @@ import ts from "typescript";
 import { applyInlineConfig, type PareConfig } from "./config.js";
 import {
   discoverCoverageArtifact,
-  evaluateCoverageRules,
+  evaluateCoverageRulesWithSummary,
   parseCoverageArtifact,
 } from "./coverage.js";
 import {
@@ -23,7 +23,7 @@ import {
   parseDirectives,
 } from "./directives.js";
 import { evaluateHygieneRules } from "./hygiene.js";
-import { buildReport, type Diagnostic, type PareReport } from "./report.js";
+import { buildReport, type CoverageSummary, type Diagnostic, type PareReport } from "./report.js";
 import { discoverSourceFiles, loadTsPathConfig } from "./workspace.js";
 
 export interface IndexedWorkspace {
@@ -100,21 +100,22 @@ export function runCheck(
   }
 
   const covFile = discoverCoverageArtifact(rootDir, options.coveragePath);
+  let coverageSummary: CoverageSummary | undefined;
   if (covFile) {
     const covData = parseCoverageArtifact(covFile, rootDir);
     const sfMap = new Map<string, ts.SourceFile>();
     for (const [rel, { sf }] of ws.files.entries()) {
       sfMap.set(rel, sf);
     }
-    allDiagnostics.push(
-      ...evaluateCoverageRules(covData, cfg.rules.coverage, {
-        showMissing: Boolean(options.showMissing),
-        sourceFiles: sfMap,
-      })
-    );
+    const covResult = evaluateCoverageRulesWithSummary(covData, cfg.rules.coverage, {
+      showMissing: Boolean(options.showMissing),
+      sourceFiles: sfMap,
+    });
+    allDiagnostics.push(...covResult.diagnostics);
+    coverageSummary = covResult.summary;
   }
 
-  return buildReport(allDiagnostics);
+  return buildReport(allDiagnostics, coverageSummary);
 }
 
 export function runMap(

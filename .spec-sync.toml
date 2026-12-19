@@ -1,5 +1,5 @@
 spec_repo = "https://github.com/pare-dev/pare-spec"
-spec_ref = "23b419f"
+spec_ref = "6ce00e6"
 language = "typescript"
 tool_name = "pare-ts"
 capabilities = ["dag", "dedup", "hygiene", "coverage"]

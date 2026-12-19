@@ -2,7 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { effectiveFileFloors, type CoverageRulesConfig } from "./config.js";
-import { computeFingerprint, normalizePosixPath, type Diagnostic } from "./report.js";
+import {
+  computeFingerprint,
+  normalizePosixPath,
+  type CoverageSummary,
+  type Diagnostic,
+  type FileCoverageSummary,
+} from "./report.js";
 
 export type BranchPair = [number, number];
 
@@ -374,12 +380,13 @@ function formatFloorParts(linePct: number, lineFloor: number, branchPct: number,
   return parts;
 }
 
-export function evaluateCoverageRules(
+export function evaluateCoverageRulesWithSummary(
   coverage: NormalizedCoverage,
   cfg: CoverageRulesConfig,
   options: CoverageEvalOptions = {}
-): Diagnostic[] {
+): { diagnostics: Diagnostic[]; summary: CoverageSummary } {
   const diagnostics: Diagnostic[] = [];
+  const fileSummaries: FileCoverageSummary[] = [];
   const env = buildCoverageEnv(cfg.env);
   let totalExecLines = 0;
   let totalMissLines = 0;
@@ -400,13 +407,26 @@ export function evaluateCoverageRules(
     const missL = activeMissingLines.length;
     const execB = data.executed_branches.length;
     const missB = activeMissingBranches.length;
+    const linePct = pct(execL, execL + missL);
+    const branchPct = pct(execB, execB + missB);
     totalExecLines += execL;
     totalMissLines += missL;
     totalExecBranches += execB;
     totalMissBranches += missB;
 
+    fileSummaries.push({
+      file: relPath,
+      lines_covered: execL,
+      lines_total: execL + missL,
+      line_percent: Number(linePct.toFixed(1)),
+      branches_covered: execB,
+      branches_total: execB + missB,
+      branch_percent: Number(branchPct.toFixed(1)),
+      uncovered_lines: activeMissingLines,
+    });
+
     const floors = effectiveFileFloors(cfg, relPath);
-    const parts = formatFloorParts(pct(execL, execL + missL), floors.lineFloor, pct(execB, execB + missB), floors.branchFloor);
+    const parts = formatFloorParts(linePct, floors.lineFloor, branchPct, floors.branchFloor);
     if (cfg["file-floor"] !== "off" && parts.length > 0) {
       const hint = options.showMissing ? formatMissingHint(activeMissingLines, activeMissingBranches) : null;
       diagnostics.push({
@@ -425,12 +445,9 @@ export function evaluateCoverageRules(
     }
   }
 
-  const projParts = formatFloorParts(
-    pct(totalExecLines, totalExecLines + totalMissLines),
-    cfg.line_floor,
-    pct(totalExecBranches, totalExecBranches + totalMissBranches),
-    cfg.branch_floor
-  );
+  const projLinePct = pct(totalExecLines, totalExecLines + totalMissLines);
+  const projBranchPct = pct(totalExecBranches, totalExecBranches + totalMissBranches);
+  const projParts = formatFloorParts(projLinePct, cfg.line_floor, projBranchPct, cfg.branch_floor);
   if (cfg["project-floor"] !== "off" && projParts.length > 0) {
     diagnostics.push({
       rule_id: "coverage/project-floor",
@@ -446,5 +463,27 @@ export function evaluateCoverageRules(
     });
   }
 
-  return diagnostics;
+  const summary: CoverageSummary = {
+    files: fileSummaries,
+    total: {
+      file: "TOTAL",
+      lines_covered: totalExecLines,
+      lines_total: totalExecLines + totalMissLines,
+      line_percent: Number(projLinePct.toFixed(1)),
+      branches_covered: totalExecBranches,
+      branches_total: totalExecBranches + totalMissBranches,
+      branch_percent: Number(projBranchPct.toFixed(1)),
+      uncovered_lines: [],
+    },
+  };
+
+  return { diagnostics, summary };
+}
+
+export function evaluateCoverageRules(
+  coverage: NormalizedCoverage,
+  cfg: CoverageRulesConfig,
+  options: CoverageEvalOptions = {}
+): Diagnostic[] {
+  return evaluateCoverageRulesWithSummary(coverage, cfg, options).diagnostics;
 }
