@@ -25,7 +25,7 @@
     "dogfood": "node ./bin/cli.js check --fail-on-warn --format text"
   },
   "dependencies": {
-    "typescript": "^5.8.0"
+    "typescript": "^7.1.2"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
